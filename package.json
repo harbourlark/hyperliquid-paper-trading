@@ -1,6 +1,6 @@
 {
   "name": "hyperliquid-paper-trading",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Zero-API-key TypeScript paper trading engine and testnet execution CLI for Hyperliquid perpetuals with live L2 order book fills, WebSocket PnL streaming, and stop-loss/take-profit triggers via @siebly/hyperliquid-api.",
   "type": "module",
   "bin": {

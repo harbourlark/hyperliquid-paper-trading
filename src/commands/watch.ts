@@ -1,5 +1,5 @@
 import type { WatchOptions } from '../args.js';
-import { computePortfolioSummary, evaluateTriggers } from '../engine.js';
+import { computePortfolioSummary, evaluateTriggers, processTradesForRestingOrders } from '../engine.js';
 import { formatPct, formatPrice, formatUsd } from '../format.js';
 import { createRestClient, createWebsocketClient } from '../hyperliquid.js';
 import { loadAccount, resolveStatePath, saveAccount } from '../state.js';
@@ -30,6 +30,7 @@ export async function runWatch(opts: WatchOptions): Promise<void> {
 
   const ws = createWebsocketClient(opts.testnet, opts.json);
   let updates = 0;
+  let tradePrints = 0;
   let stopping = false;
 
   if (!opts.json) {
@@ -53,6 +54,22 @@ export async function runWatch(opts: WatchOptions): Promise<void> {
   });
 
   ws.on('message', (event) => {
+    if (event.channel === 'trades') {
+      const prints = event.data.map((t) => ({ coin: t.coin, price: Number(t.px), size: Number(t.sz) }));
+      tradePrints += prints.length;
+      const tradeFills = processTradesForRestingOrders(account, prints, mids);
+      if (prints.length > 0) saveAccount(statePath, account);
+      for (const fill of tradeFills) {
+        if (opts.json) {
+          console.log(JSON.stringify({ type: 'limitFill', network, fill }));
+        } else {
+          console.log(
+            `[LIMIT] ${fill.side} ${fill.size} ${fill.coin} @ ${formatPrice(fill.fillPrice)}   ${fill.note ?? ''}`,
+          );
+        }
+      }
+      return;
+    }
     if (event.channel !== 'l2Book') return;
     const coin = event.data.coin;
     const bid = event.data.levels[0]?.[0];
@@ -118,7 +135,10 @@ export async function runWatch(opts: WatchOptions): Promise<void> {
 
   try {
     await Promise.all(
-      trackedCoins.map((coin) => ws.subscribe({ type: 'l2Book', coin, fast: true })),
+      trackedCoins.flatMap((coin) => [
+        ws.subscribe({ type: 'l2Book', coin, fast: true }),
+        ws.subscribe({ type: 'trades', coin }),
+      ]),
     );
     await done;
   } finally {
@@ -126,6 +146,8 @@ export async function runWatch(opts: WatchOptions): Promise<void> {
   }
 
   if (!opts.json) {
-    console.log(`Stream closed after ${updates} update${updates === 1 ? '' : 's'}.`);
+    console.log(
+      `Stream closed after ${updates} book update${updates === 1 ? '' : 's'} and ${tradePrints} trade print${tradePrints === 1 ? '' : 's'}.`,
+    );
   }
 }

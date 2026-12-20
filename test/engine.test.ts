@@ -7,6 +7,8 @@ import {
   computePortfolioSummary,
   createPaperAccount,
   evaluateTriggers,
+  computeQueueAhead,
+  processTradesForRestingOrders,
   simulateBookFill,
 } from '../src/engine.js';
 import { formatPerpPrice, formatPerpSize } from '../src/hyperliquid.js';
@@ -128,6 +130,84 @@ describe('paper account lifecycle', () => {
     assert.equal(fills2[0]?.orderType, 'take-profit');
     assert.equal(account.positions['ETH'], undefined);
     assert.equal(account.realisedPnlUsd, 220);
+  });
+});
+
+describe('queue-ahead tracking for resting limit orders', () => {
+  const book = {
+    bids: [
+      { price: 2000, size: 1 },
+      { price: 1999, size: 4 },
+    ],
+    asks: [{ price: 2001, size: 3 }],
+  };
+
+  function restingBuy(queueAhead: number) {
+    const account = createPaperAccount({ balanceUsd: 10_000, feeBps: 0, defaultLeverage: 10 });
+    addRestingOrder(account, {
+      coin: 'ETH',
+      side: 'buy',
+      size: 1,
+      limitPrice: 1999,
+      reduceOnly: false,
+      queueAhead,
+      initialQueueAhead: queueAhead,
+    });
+    return account;
+  }
+
+  it('records the size resting at the limit price as queue ahead', () => {
+    assert.equal(computeQueueAhead('buy', 1999, book.bids, book.asks), 4);
+    assert.equal(computeQueueAhead('buy', 1998, book.bids, book.asks), 0);
+    assert.equal(computeQueueAhead('sell', 2001, book.bids, book.asks), 3);
+  });
+
+  it('does not fill on a touch while queue ahead remains', () => {
+    const account = restingBuy(4);
+    assert.equal(evaluateTriggers(account, { ETH: 1999 }).length, 0);
+    assert.equal(processTradesForRestingOrders(account, [{ coin: 'ETH', price: 1999, size: 1.5 }]).length, 0);
+    assert.equal(account.openOrders.length, 1);
+    assert.equal(account.openOrders[0]?.queueAhead, 2.5);
+  });
+
+  it('drains queue ahead across trades at the limit price and then fills', () => {
+    const account = restingBuy(4);
+    assert.equal(processTradesForRestingOrders(account, [{ coin: 'ETH', price: 1999, size: 2 }]).length, 0);
+    assert.equal(processTradesForRestingOrders(account, [{ coin: 'ETH', price: 1999, size: 2 }]).length, 0);
+    assert.equal(account.openOrders[0]?.queueAhead, 0);
+    const fills = processTradesForRestingOrders(account, [{ coin: 'ETH', price: 1999, size: 0.5 }]);
+    assert.equal(fills.length, 1);
+    assert.equal(fills[0]?.fillPrice, 1999);
+    assert.equal(account.openOrders.length, 0);
+    assert.equal(account.positions['ETH']?.size, 1);
+  });
+
+  it('fills when one trade at the limit price is larger than the queue ahead', () => {
+    const account = restingBuy(4);
+    assert.equal(processTradesForRestingOrders(account, [{ coin: 'ETH', price: 1999, size: 5 }]).length, 1);
+  });
+
+  it('fills immediately when a trade prints through the limit price', () => {
+    const account = restingBuy(4);
+    const fills = processTradesForRestingOrders(account, [{ coin: 'ETH', price: 1998.5, size: 0.1 }]);
+    assert.equal(fills.length, 1);
+    assert.equal(fills[0]?.fillPrice, 1999);
+    assert.equal(account.openOrders.length, 0);
+  });
+
+  it('applies the same rules to resting sell limits and ignores other coins', () => {
+    const account = createPaperAccount({ balanceUsd: 10_000, feeBps: 0, defaultLeverage: 10 });
+    addRestingOrder(account, { coin: 'ETH', side: 'sell', size: 1, limitPrice: 2001, reduceOnly: false, queueAhead: 3, initialQueueAhead: 3 });
+    assert.equal(processTradesForRestingOrders(account, [{ coin: 'BTC', price: 90000, size: 9 }]).length, 0);
+    assert.equal(evaluateTriggers(account, { ETH: 2001 }).length, 0);
+    assert.equal(processTradesForRestingOrders(account, [{ coin: 'ETH', price: 2001, size: 1 }]).length, 0);
+    assert.equal(processTradesForRestingOrders(account, [{ coin: 'ETH', price: 2001.5, size: 0.1 }]).length, 1);
+    assert.equal(account.positions['ETH']?.size, -1);
+  });
+
+  it('still fills on a mid cross through the level when queue ahead remains', () => {
+    const account = restingBuy(4);
+    assert.equal(evaluateTriggers(account, { ETH: 1998 }).length, 1);
   });
 });
 

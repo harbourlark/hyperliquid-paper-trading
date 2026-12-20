@@ -9,7 +9,7 @@ Paper trade Hyperliquid perpetuals against live mainnet or testnet L2 order book
 ## What it does
 
 - **Live L2 order book fills**: market orders walk the live Hyperliquid order book to calculate depth-weighted VWAP, slippage in basis points, and fees.
-- **Resting paper limit orders**: non-marketable limit orders rest in the local ledger and fill automatically during `hl-paper watch` when the live mid price crosses the limit price.
+- **Queue-aware resting limit orders**: non-marketable limit orders rest in the local ledger with their place in the queue. See [How resting limit orders fill](#how-resting-limit-orders-fill).
 - **Stop-loss and take-profit triggers**: attach `--sl` and `--tp` levels to any order and let `hl-paper watch` close the position automatically on live WebSocket ticks.
 - **Real-time WebSocket PnL stream**: subscribes to Hyperliquid `l2Book` channels for sub-second mark-to-market equity and unrealised PnL updates, with pure NDJSON output via `--json`.
 - **Mainnet and testnet support**: add `--testnet` to any command to read Hyperliquid testnet books, stream testnet feeds, or submit testnet orders with `--live`.
@@ -64,7 +64,7 @@ Check mark-to-market equity, unrealised PnL, open positions, and resting orders:
 hl-paper status
 ```
 
-Stream live WebSocket L2 mids and auto-evaluate resting limit orders, stop-losses, and take-profits:
+Stream live WebSocket L2 mids and trades, and auto-evaluate resting limit orders, stop-losses, and take-profits:
 
 ```bash
 hl-paper watch --coins BTC,ETH --duration 15
@@ -77,6 +77,17 @@ Close a position (full or partial) and review the fill ledger:
 hl-paper close BTC
 hl-paper history
 ```
+
+## How resting limit orders fill
+
+A paper limit order that joins a price level sits behind the size already resting there, so a simple price touch is not enough to fill it.
+
+1. At placement, `hl-paper order` reads the live L2 book and records the size resting at your limit price on your side as `queueAhead`. A level inside the spread or between levels starts at `0`.
+2. `hl-paper watch` subscribes to the Hyperliquid `trades` WebSocket feed alongside `l2Book`. Each print at your limit price reduces `queueAhead` by the traded size.
+3. The order fills at its limit price once volume at that level trades beyond the queue ahead of you, or as soon as a trade prints through the level (below a buy limit, above a sell limit).
+4. While `queueAhead` is above `0`, a mid price that only touches the limit does not fill the order. The mid has to move through the level.
+
+`hl-paper status` shows the remaining queue ahead for every resting order. Older state files load with a queue ahead of `0`, which keeps the previous touch-to-fill behaviour for those orders.
 
 ## Graduating to Hyperliquid testnet or mainnet (`--live`)
 
@@ -103,7 +114,7 @@ hl-paper order BTC buy 0.01 --testnet --live
 | `hl-paper order` | Execute a paper market/limit order against live L2 depth, or submit via `--live` |
 | `hl-paper close` | Close all or part of an open paper position (`--size`, `--live`, `--testnet`) |
 | `hl-paper status` | Mark open positions to live Hyperliquid mids and print equity, margin, and ROE |
-| `hl-paper watch` | Stream live WebSocket L2 mids, track real-time PnL, and fire resting limit/SL/TP triggers |
+| `hl-paper watch` | Stream live WebSocket L2 mids and trades, track real-time PnL, drain limit order queues, and fire SL/TP triggers |
 | `hl-paper history` | Inspect executed paper fills with slippage bps, fees, and realised PnL |
 
 Every command supports `--json` for machine-readable output (`watch --json` emits pure NDJSON with one JSON object per line).

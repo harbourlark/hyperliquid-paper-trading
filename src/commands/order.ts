@@ -1,5 +1,5 @@
 import type { OrderOptions } from '../args.js';
-import { addRestingOrder, applyFill, simulateBookFill } from '../engine.js';
+import { addRestingOrder, applyFill, computeQueueAhead, simulateBookFill } from '../engine.js';
 import { formatPrice, formatUsd } from '../format.js';
 import {
   createRestClient,
@@ -100,7 +100,12 @@ export async function runOrder(opts: OrderOptions): Promise<void> {
         size: opts.size,
         limitPrice: opts.price,
         reduceOnly: opts.reduceOnly,
+        queueAhead: 0,
+        initialQueueAhead: 0,
       };
+      const queueAhead = computeQueueAhead(opts.side, opts.price, bids, asks);
+      restingInput.queueAhead = queueAhead;
+      restingInput.initialQueueAhead = queueAhead;
       if (opts.stopLoss !== undefined) restingInput.stopLoss = opts.stopLoss;
       if (opts.takeProfit !== undefined) restingInput.takeProfit = opts.takeProfit;
       const resting = addRestingOrder(account, restingInput);
@@ -116,7 +121,10 @@ export async function runOrder(opts: OrderOptions): Promise<void> {
       console.log(
         `[paper ${network}] Resting limit ${opts.side} ${opts.size} ${coin} at ${formatPrice(opts.price)} (id ${resting.id})`,
       );
-      console.log(`Live mid: ${formatPrice(midPrice)}   Run "hl-paper watch" to fill automatically when crossed.`);
+      console.log(`Queue ahead: ${queueAhead} ${coin} resting at ${formatPrice(opts.price)} on the live L2 book`);
+      console.log(
+        `Live mid: ${formatPrice(midPrice)}   Run "hl-paper watch" to drain the queue from live trades and fill when it reaches you.`,
+      );
       return;
     }
   }

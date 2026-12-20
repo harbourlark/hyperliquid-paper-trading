@@ -22,7 +22,17 @@ export interface RestingOrder {
   reduceOnly: boolean;
   stopLoss?: number;
   takeProfit?: number;
+  /** Resting size queued ahead of this order at its limit price, still to trade before it fills. */
+  queueAhead?: number;
+  /** Size that was queued ahead at the limit price when the order was placed. */
+  initialQueueAhead?: number;
   createdAt: string;
+}
+
+export interface TradePrint {
+  coin: string;
+  price: number;
+  size: number;
 }
 
 export interface PaperFill {

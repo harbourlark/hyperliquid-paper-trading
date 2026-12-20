@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type {
   BookFillResult,
   BookLevel,
+  TradePrint,
   OrderType,
   PaperAccount,
   PaperFill,
@@ -235,6 +236,115 @@ export function addRestingOrder(
   return created;
 }
 
+const PRICE_EPSILON = 1e-9;
+
+export function pricesEqual(a: number, b: number): boolean {
+  return Math.abs(a - b) <= PRICE_EPSILON * Math.max(1, Math.abs(a), Math.abs(b));
+}
+
+/**
+ * Size resting on the book at exactly limitPrice on the order's own side.
+ * That size has time priority over a new order joining the same level.
+ */
+export function computeQueueAhead(
+  side: Side,
+  limitPrice: number,
+  bids: BookLevel[],
+  asks: BookLevel[],
+): number {
+  const levels = side === 'buy' ? bids : asks;
+  let total = 0;
+  for (const level of levels) {
+    if (pricesEqual(level.price, limitPrice)) total += level.size;
+  }
+  return total;
+}
+
+function fillRestingOrder(
+  account: PaperAccount,
+  order: RestingOrder,
+  midPrice: number,
+  now: string,
+  reason: string,
+): PaperFill | null {
+  try {
+    const fillInput: ApplyFillInput = {
+      coin: order.coin,
+      side: order.side,
+      size: order.size,
+      fillPrice: order.limitPrice,
+      midPrice,
+      slippageBps: 0,
+      orderType: 'limit',
+      reduceOnly: order.reduceOnly,
+      note: `Limit order ${order.id} filled (${reason})`,
+      now,
+    };
+    if (order.stopLoss !== undefined) fillInput.stopLoss = order.stopLoss;
+    if (order.takeProfit !== undefined) fillInput.takeProfit = order.takeProfit;
+    return applyFill(account, fillInput).fill;
+  } catch {
+    // Drop stale reduce-only orders if the position was already closed.
+    return null;
+  }
+}
+
+/**
+ * Drains queue-ahead size for resting limit orders from live trade prints.
+ * A print through the limit price fills the order. A print at the limit price
+ * consumes queue ahead first, and the order fills once that queue is used up.
+ */
+export function processTradesForRestingOrders(
+  account: PaperAccount,
+  trades: TradePrint[],
+  mids: Record<string, number> = {},
+  now = new Date().toISOString(),
+): PaperFill[] {
+  const fills: PaperFill[] = [];
+  for (const trade of trades) {
+    if (!Number.isFinite(trade.price) || !Number.isFinite(trade.size) || trade.size <= 0) continue;
+    const remaining: RestingOrder[] = [];
+    for (const order of account.openOrders) {
+      if (order.coin !== trade.coin) {
+        remaining.push(order);
+        continue;
+      }
+      const atLevel = pricesEqual(trade.price, order.limitPrice);
+      const through =
+        !atLevel &&
+        ((order.side === 'buy' && trade.price < order.limitPrice) ||
+          (order.side === 'sell' && trade.price > order.limitPrice));
+      let shouldFill = through;
+      if (atLevel) {
+        const queue = order.queueAhead ?? 0;
+        if (queue <= 0) {
+          shouldFill = true;
+        } else {
+          order.queueAhead = Math.max(0, queue - trade.size);
+          // Volume beyond the queue ahead reaches this order.
+          shouldFill = trade.size > queue;
+        }
+      }
+      if (!shouldFill) {
+        remaining.push(order);
+        continue;
+      }
+      order.queueAhead = 0;
+      const fill = fillRestingOrder(
+        account,
+        order,
+        mids[order.coin] ?? trade.price,
+        now,
+        through ? 'traded through' : 'queue ahead drained',
+      );
+      if (fill) fills.push(fill);
+    }
+    account.openOrders = remaining;
+  }
+  if (fills.length > 0) account.updatedAt = now;
+  return fills;
+}
+
 /**
  * Evaluates resting limit orders and stop-loss / take-profit triggers against live mids.
  */
@@ -253,33 +363,19 @@ export function evaluateTriggers(
       remainingOrders.push(order);
       continue;
     }
-    const triggered =
-      (order.side === 'buy' && mid <= order.limitPrice) ||
-      (order.side === 'sell' && mid >= order.limitPrice);
+    // With size still queued ahead, a touch is not enough: mid must move through the level.
+    const queued = (order.queueAhead ?? 0) > 0;
+    const triggered = queued
+      ? (order.side === 'buy' && mid < order.limitPrice && !pricesEqual(mid, order.limitPrice)) ||
+        (order.side === 'sell' && mid > order.limitPrice && !pricesEqual(mid, order.limitPrice))
+      : (order.side === 'buy' && mid <= order.limitPrice) ||
+        (order.side === 'sell' && mid >= order.limitPrice);
     if (!triggered) {
       remainingOrders.push(order);
       continue;
     }
-    try {
-      const fillInput: ApplyFillInput = {
-        coin: order.coin,
-        side: order.side,
-        size: order.size,
-        fillPrice: order.limitPrice,
-        midPrice: mid,
-        slippageBps: 0,
-        orderType: 'limit',
-        reduceOnly: order.reduceOnly,
-        note: `Limit order ${order.id} filled`,
-        now,
-      };
-      if (order.stopLoss !== undefined) fillInput.stopLoss = order.stopLoss;
-      if (order.takeProfit !== undefined) fillInput.takeProfit = order.takeProfit;
-      const { fill } = applyFill(account, fillInput);
-      triggeredFills.push(fill);
-    } catch {
-      // Drop stale reduce-only orders if the position was already closed.
-    }
+    const fill = fillRestingOrder(account, order, mid, now, 'mid crossed');
+    if (fill) triggeredFills.push(fill);
   }
   account.openOrders = remainingOrders;
 

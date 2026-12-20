@@ -30,6 +30,11 @@ export function loadAccount(statePath: string): PaperAccount {
   if (!parsed || parsed.version !== 1 || typeof parsed.cashBalanceUsd !== 'number') {
     throw new Error(`Invalid paper account state file at ${statePath}. Run "hl-paper init" to reset.`);
   }
+  // Older state files have no queue-ahead fields on resting orders.
+  for (const order of parsed.openOrders ?? []) {
+    if (typeof order.queueAhead !== 'number') order.queueAhead = 0;
+    if (typeof order.initialQueueAhead !== 'number') order.initialQueueAhead = order.queueAhead;
+  }
   return parsed;
 }
 

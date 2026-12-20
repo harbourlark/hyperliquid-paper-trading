@@ -10,7 +10,7 @@ import { runStatus } from './commands/status.js';
 import { runWatch } from './commands/watch.js';
 import { loadDotEnv } from './hyperliquid.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 
 const HELP = `hl-paper: Hyperliquid paper trading engine and testnet CLI powered by @siebly/hyperliquid-api
 

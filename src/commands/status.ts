@@ -75,13 +75,14 @@ export async function runStatus(opts: StatusOptions): Promise<void> {
       o.side.toUpperCase(),
       String(o.size),
       formatPrice(o.limitPrice),
+      `${o.queueAhead ?? 0} ${o.coin}`,
       o.reduceOnly ? 'yes' : 'no',
     ]);
     console.log(
       renderTable(
-        ['ID', 'Coin', 'Side', 'Size', 'Limit px', 'Reduce-only'],
+        ['ID', 'Coin', 'Side', 'Size', 'Limit px', 'Queue ahead', 'Reduce-only'],
         orderRows,
-        [false, false, false, true, true, false],
+        [false, false, false, true, true, true, false],
       ),
     );
   }
