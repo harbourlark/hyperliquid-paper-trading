@@ -133,6 +133,7 @@ npm run build
 - [`@siebly/hyperliquid-api` on npm](https://www.npmjs.com/package/@siebly/hyperliquid-api)
 - [Hyperliquid JavaScript SDK overview on siebly.io](https://siebly.io/sdk/hyperliquid/javascript)
 - [Siebly exchange SDKs on siebly.com](https://siebly.com)
+- Video walkthrough: [Hyperliquid Testnet API in TypeScript: SDK Tutorial](https://youtu.be/V3wJzICsMwU)
 
 ## Licence
 
